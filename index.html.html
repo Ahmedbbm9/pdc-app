@@ -1,0 +1,1628 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#3EB1C8" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="PDC Smart Sort" />
+  <title>PDC | نظام التكويد الذكي للعناوين ومنع الـ Wrong Sort</title>
+
+  <!-- Google Fonts: Cairo -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&display=swap" rel="stylesheet" />
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: { cairo: ['Cairo', 'sans-serif'] },
+          colors: {
+            pdc: {
+              teal: '#3EB1C8',
+              'teal-dark': '#2A8EA3',
+              'teal-light': '#E6F7FA',
+              amber: '#F5A606',
+              'amber-dark': '#D98E00',
+              'amber-light': '#FEF6E4',
+              bronze: '#5E4002',
+            },
+          },
+        },
+      },
+    };
+  </script>
+
+  <!-- SheetJS for CSV & Excel Parsing/Export -->
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+
+  <!-- Firebase Cloud Sync (Real-time across multiple devices) -->
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'pdc-smart-sort';
+    let db = null;
+    let authUser = null;
+
+    async function initCloudSync() {
+      const badge = document.getElementById('recvCloudStatus');
+      try {
+        const firebaseConfig = typeof __firebase_config !== 'undefined'
+          ? JSON.parse(__firebase_config)
+          : {
+              apiKey: "AIzaSyAmG7LAzmYv6CopC7fCDNJUHH8MMeyaY8A",
+              authDomain: "pdc-smart-sort.firebaseapp.com",
+              projectId: "pdc-smart-sort",
+              storageBucket: "pdc-smart-sort.firebasestorage.app",
+              messagingSenderId: "415149174322",
+              appId: "1:415149174322:web:d03a8549bbc52eacdb562b"
+            };
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        db = getFirestore(app);
+
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          const cred = await signInWithCustomToken(auth, __initial_auth_token);
+          authUser = cred.user;
+        } else {
+          const cred = await signInAnonymously(auth);
+          authUser = cred.user;
+        }
+
+        if (!authUser) return;
+
+        if (badge) {
+          badge.textContent = 'متصل سحابياً ✅';
+          badge.className = 'text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800';
+        }
+
+        // Listen for real-time updates on coded pickups
+        const pickupsRef = doc(db, 'artifacts', appId, 'public', 'data', 'pdc_sync', 'coded_pickups');
+        onSnapshot(pickupsRef, (snap) => {
+          if (snap.exists() && typeof window.__applyCloudPickups === 'function') {
+            const data = snap.data();
+            if (Array.isArray(data.items)) {
+              window.__applyCloudPickups(data.items);
+            }
+          }
+        }, (err) => {
+          console.error('Pickups sync error:', err);
+        });
+
+        // Listen for real-time updates on receiving logs
+        const recvRef = doc(db, 'artifacts', appId, 'public', 'data', 'pdc_sync', 'receive_logs');
+        onSnapshot(recvRef, (snap) => {
+          if (snap.exists() && typeof window.__applyCloudRecv === 'function') {
+            const data = snap.data();
+            if (Array.isArray(data.items)) {
+              window.__applyCloudRecv(data.items);
+            }
+          }
+        }, (err) => {
+          console.error('Receive logs sync error:', err);
+        });
+
+        // Expose cloud save helpers
+        window.__saveCloudPickups = async (items) => {
+          if (!authUser || !db) return;
+          try {
+            // Keep payload compact (without duplicate rawRow) so it fits comfortably in Firestore 1MB limit
+            const compact = items.map(r => ({
+              awb: r.awb,
+              gov: r.gov || '',
+              city: r.city || '',
+              address: r.address || '',
+              suggestedBranch: r.suggestedBranch || '',
+              confidence: r.confidence || 0,
+              matchStatus: r.matchStatus || '',
+              matchedAddress: r.matchedAddress || '',
+            }));
+            await setDoc(pickupsRef, { items: compact, updatedAt: Date.now() });
+          } catch (e) {
+            console.error('Cloud save pickups failed:', e);
+          }
+        };
+
+        window.__saveCloudRecv = async (items) => {
+          if (!authUser || !db) return;
+          try {
+            await setDoc(recvRef, { items: items.slice(0, 500), updatedAt: Date.now() });
+          } catch (e) {
+            console.error('Cloud save recv failed:', e);
+          }
+        };
+      } catch (e) {
+        console.error('Firebase init error:', e);
+        if (badge) {
+          badge.textContent = 'محلي (تعذر الاتصال)';
+          badge.className = 'text-[11px] font-bold px-2 py-0.5 rounded-full bg-red-100 text-red-700';
+        }
+      }
+    }
+
+    initCloudSync();
+  </script>
+
+  <style>
+    body {
+      font-family: 'Cairo', sans-serif;
+      background-color: #f1f5f9;
+      color: #0f172a;
+    }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+    @keyframes popIn {
+      0% { opacity: 0; transform: translateY(6px) scale(0.98); }
+      100% { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .animate-pop-in { animation: popIn 0.2s ease-out forwards; }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- Toast Notification -->
+  <div id="toastBox" class="fixed bottom-5 left-5 z-50 hidden max-w-sm bg-slate-900 text-white px-4 py-3 rounded-xl shadow-2xl border border-slate-700 text-sm font-bold flex items-center gap-2.5 animate-pop-in">
+    <span id="toastIcon">ℹ️</span>
+    <span id="toastMsg">تم</span>
+  </div>
+
+  <!-- Header -->
+  <header class="bg-white border-b border-slate-200 shadow-sm sticky top-0 z-30">
+    <div class="max-w-7xl mx-auto px-4 py-3 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <div class="w-11 h-11 rounded-2xl bg-gradient-to-br from-pdc-teal to-pdc-teal-dark flex items-center justify-center text-white font-black text-lg shadow-md border-2 border-pdc-amber shrink-0">
+          PDC
+        </div>
+        <div>
+          <h1 class="text-base sm:text-lg font-black text-slate-800 leading-tight">
+            نظام التكويد الذكي للعناوين <span class="text-pdc-teal-dark">(Smart Sort)</span>
+          </h1>
+          <div class="flex flex-wrap items-center gap-2 mt-0.5 text-xs font-bold">
+            <span id="headerDbBadge" class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-pdc-teal-light text-pdc-teal-dark">
+              🗄️ قاعدة العناوين: <span id="headerDbCount" class="tabular-nums">0</span> سجل
+            </span>
+            <span id="headerPickupBadge" class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-pdc-amber-light text-pdc-bronze">
+              📦 بيك أب اليوم المكوّد: <span id="headerPickupCount" class="tabular-nums">0</span> شحنة
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Navigation Tabs -->
+      <nav class="flex flex-wrap items-center gap-1.5">
+        <button id="adminToggleBtn" type="button" class="px-3 py-2 rounded-xl text-xs sm:text-sm font-extrabold bg-slate-900 text-white hover:bg-slate-800 shadow-sm transition flex items-center gap-1.5">
+          <span id="adminLockIcon">🔒</span>
+          <span id="adminLockLabel">دخول المشرف</span>
+        </button>
+        <button data-tab="tab-db" class="nav-tab admin-only-tab px-3.5 py-2 rounded-xl text-xs sm:text-sm font-extrabold bg-pdc-teal text-white shadow-sm transition">
+          1. قاعدة التسليمات
+        </button>
+        <button data-tab="tab-pickup" class="nav-tab admin-only-tab px-3.5 py-2 rounded-xl text-xs sm:text-sm font-extrabold bg-slate-100 text-slate-700 hover:bg-slate-200 transition">
+          2. تكويد البيك أب
+        </button>
+        <button data-tab="tab-lookup" class="nav-tab px-3.5 py-2 rounded-xl text-xs sm:text-sm font-extrabold bg-slate-100 text-slate-700 hover:bg-slate-200 transition">
+          3. استعلام فوري / مجمّع
+        </button>
+        <button data-tab="tab-receive" class="nav-tab px-3.5 py-2 rounded-xl text-xs sm:text-sm font-extrabold bg-pdc-amber-light text-pdc-bronze border border-pdc-amber/40 hover:bg-pdc-amber/20 transition">
+          4. استلام عربية بيك أب
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <!-- Admin Password Modal -->
+  <div id="adminModal" class="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm hidden items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-sm w-full p-5 animate-pop-in">
+      <h3 class="text-base font-black text-slate-800 mb-1">🔒 دخول المشرف (إضافة وتعديل الداتا)</h3>
+      <p class="text-xs text-slate-500 font-semibold mb-4">أدخل كلمة المرور لفتح تبويبات رفع قاعدة التسليمات وتكويد البيك أب. (الموظفون يمكنهم استخدام الاستعلام والاستلام بدون كلمة مرور).</p>
+      <input id="adminPassInput" type="password" placeholder="أدخل كلمة المرور..." class="w-full rounded-xl border-2 border-slate-300 focus:border-pdc-teal bg-slate-50 px-3.5 py-2.5 text-sm font-bold outline-none mb-2" />
+      <div id="adminPassError" class="hidden text-xs font-bold text-red-600 mb-2">كلمة المرور غير صحيحة!</div>
+      <div class="flex items-center justify-end gap-2 mt-3">
+        <button id="adminCancelBtn" type="button" class="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 text-xs font-bold hover:bg-slate-50">إلغاء</button>
+        <button id="adminLoginBtn" type="button" class="px-4 py-2 rounded-xl bg-pdc-teal hover:bg-pdc-teal-dark text-white text-xs font-extrabold">دخول</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main Content -->
+  <main class="max-w-7xl w-full mx-auto px-4 py-5 flex-1 space-y-5">
+
+    <!-- ========================================== -->
+    <!-- TAB 1: Delivered Database (Cumulative)     -->
+    <!-- ========================================== -->
+    <section id="tab-db" class="tab-panel space-y-4">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <!-- Upload Card -->
+        <div class="lg:col-span-6 bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
+          <div class="flex items-center justify-between mb-3">
+            <h2 class="text-sm sm:text-base font-extrabold text-slate-800">رفع وتحديث قاعدة العناوين المسلّمة (تراكمي)</h2>
+            <button id="loadDemoDbBtn" type="button" class="text-xs font-extrabold text-pdc-teal-dark hover:underline">
+              تحميل داتا تجريبية
+            </button>
+          </div>
+
+          <label for="dbFileInput" class="border-2 border-dashed border-pdc-teal/50 hover:border-pdc-teal bg-pdc-teal-light/40 hover:bg-pdc-teal-light/70 rounded-2xl p-6 text-center cursor-pointer transition flex flex-col items-center gap-2">
+            <div class="text-3xl">🗄️</div>
+            <div class="text-sm font-extrabold text-slate-700">ارفع شيت الشحنات المسلّمة (Excel / CSV)</div>
+            <div class="text-xs text-slate-500 font-semibold">يتم دمج العناوين الجديدة مع القديمة تلقائياً بدون مسح البيانات السابقة</div>
+            <input id="dbFileInput" type="file" accept=".xlsx,.xls,.csv" class="hidden" />
+          </label>
+
+          <!-- Column Mapping (Hidden until file uploaded) -->
+          <div id="dbMappingBox" class="hidden mt-4 pt-4 border-t border-slate-100 space-y-3">
+            <div class="text-xs font-extrabold text-slate-700">تأكيد أعمدة الشيت (<span id="dbTempFileName" class="text-pdc-teal-dark"></span> - <span id="dbTempRowCount">0</span> صف):</div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div>
+                <label class="block font-bold text-slate-600 mb-1">عمود العنوان (Address) *</label>
+                <select id="dbColAddress" class="w-full rounded-xl border border-slate-300 bg-slate-50 px-2.5 py-2 font-bold"></select>
+              </div>
+              <div>
+                <label class="block font-bold text-slate-600 mb-1">عمود الفرع المسلّم (Branch) *</label>
+                <select id="dbColBranch" class="w-full rounded-xl border border-slate-300 bg-slate-50 px-2.5 py-2 font-bold"></select>
+              </div>
+              <div>
+                <label class="block font-bold text-slate-600 mb-1">عمود المحافظة (Governorate)</label>
+                <select id="dbColGov" class="w-full rounded-xl border border-slate-300 bg-slate-50 px-2.5 py-2 font-bold"></select>
+              </div>
+              <div>
+                <label class="block font-bold text-slate-600 mb-1">عمود المدينة (City)</label>
+                <select id="dbColCity" class="w-full rounded-xl border border-slate-300 bg-slate-50 px-2.5 py-2 font-bold"></select>
+              </div>
+            </div>
+            <button id="dbMergeBtn" type="button" class="w-full py-2.5 rounded-xl bg-pdc-teal hover:bg-pdc-teal-dark text-white text-sm font-extrabold shadow-sm transition">
+              ➕ دمج وإضافة لقاعدة البيانات
+            </button>
+          </div>
+        </div>
+
+        <!-- DB Stats & Backup Card -->
+        <div class="lg:col-span-6 bg-white rounded-2xl border border-slate-200 shadow-sm p-5 flex flex-col justify-between gap-4">
+          <div>
+            <h2 class="text-sm sm:text-base font-extrabold text-slate-800 mb-3">حالة قاعدة البيانات والنسخ الاحتياطي</h2>
+            <div class="grid grid-cols-3 gap-3 mb-4">
+              <div class="rounded-xl bg-slate-50 border border-slate-200 p-3 text-center">
+                <div class="text-xs font-bold text-slate-500">إجمالي العناوين</div>
+                <div id="dbStatTotal" class="text-2xl font-black text-pdc-teal-dark mt-1 tabular-nums">0</div>
+              </div>
+              <div class="rounded-xl bg-slate-50 border border-slate-200 p-3 text-center">
+                <div class="text-xs font-bold text-slate-500">عدد الفروع</div>
+                <div id="dbStatBranches" class="text-2xl font-black text-slate-800 mt-1 tabular-nums">0</div>
+              </div>
+              <div class="rounded-xl bg-slate-50 border border-slate-200 p-3 text-center">
+                <div class="text-xs font-bold text-slate-500">المحافظات</div>
+                <div id="dbStatGovs" class="text-2xl font-black text-pdc-amber-dark mt-1 tabular-nums">0</div>
+              </div>
+            </div>
+            <p class="text-xs text-slate-600 leading-relaxed font-semibold">
+              💡 القاعدة تُحفظ تلقائياً في المتصفح باستخدام (<strong>IndexedDB</strong>) بمساحة ضخمة تستوعب عشرات الآلاف من العناوين بدون فقدان عند إغلاق الصفحة. تقدر كمان تصدّر نسخة احتياطية `.json` في أي وقت.
+            </p>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100">
+            <button id="exportDbJsonBtn" type="button" class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold transition">
+              ⬇️ حفظ نسخة احتياطية (JSON)
+            </button>
+            <label for="importDbJsonInput" class="px-3.5 py-2 rounded-xl bg-pdc-teal-light hover:bg-pdc-teal/20 text-pdc-teal-dark border border-pdc-teal/30 text-xs font-extrabold cursor-pointer transition">
+              ⬆️ استرجاع نسخة (JSON)
+              <input id="importDbJsonInput" type="file" accept=".json" class="hidden" />
+            </label>
+            <button id="clearDbBtn" type="button" class="px-3.5 py-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-xs font-extrabold transition mr-auto">
+              🗑️ مسح القاعدة
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- DB Preview Table -->
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <div class="px-5 py-3.5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 bg-slate-50/70">
+          <h3 class="text-sm font-extrabold text-slate-800">معاينة أحدث العناوين المسجّلة في القاعدة</h3>
+          <input id="dbSearchInput" type="text" placeholder="ابحث في العناوين أو الفروع..." class="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold outline-none focus:border-pdc-teal w-full sm:w-64" />
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-right text-xs border-collapse">
+            <thead>
+              <tr class="bg-slate-100 text-slate-600 font-extrabold border-b border-slate-200 whitespace-nowrap">
+                <th class="px-3 py-2.5">#</th>
+                <th class="px-3 py-2.5">الفرع المسلّم</th>
+                <th class="px-3 py-2.5">المحافظة</th>
+                <th class="px-3 py-2.5">المدينة / المنطقة</th>
+                <th class="px-3 py-2.5">العنوان التفصيلي</th>
+              </tr>
+            </thead>
+            <tbody id="dbTableBody" class="divide-y divide-slate-100 font-semibold">
+              <tr><td colspan="5" class="px-4 py-8 text-center text-slate-400 font-bold">قاعدة البيانات فارغة حالياً.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========================================== -->
+    <!-- TAB 2: New Pickup Auto-Coding              -->
+    <!-- ========================================== -->
+    <section id="tab-pickup" class="tab-panel hidden space-y-4">
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
+        <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-3 mb-4">
+          <div>
+            <h2 class="text-base font-extrabold text-slate-800">رفع وتكويد شيت البيك أب الجديد (New Pickup)</h2>
+            <p class="text-xs text-slate-500 font-semibold mt-0.5">يقرأ العنوان أولاً (كلمات متشابهة + اسم شارع + علامة مميزة) ثم يراجع المدينة والمحافظة لتحديد أدق فرع توزيع.</p>
+          </div>
+          <button id="loadDemoPickupBtn" type="button" class="text-xs font-extrabold text-pdc-teal-dark hover:underline shrink-0">
+            تحميل بيك أب تجريبي
+          </button>
+        </div>
+
+        <label for="pickupFileInput" class="border-2 border-dashed border-pdc-amber hover:border-pdc-amber-dark bg-pdc-amber-light/40 hover:bg-pdc-amber-light/70 rounded-2xl p-5 text-center cursor-pointer transition flex flex-col items-center gap-2">
+          <div class="text-3xl">📦</div>
+          <div class="text-sm font-extrabold text-slate-700">ارفع شيت البيك أب الجديد (Excel / CSV)</div>
+          <div class="text-xs text-slate-500 font-semibold">سيتم الحفاظ على كل أعمدة الشيت وإضافة أعمدة (الفرع المقترح، نسبة التطابق، أقرب عنوان مسلّم)</div>
+          <input id="pickupFileInput" type="file" accept=".xlsx,.xls,.csv" class="hidden" />
+        </label>
+
+        <!-- Mapping Box for Pickup -->
+        <div id="pickupMappingBox" class="hidden mt-4 pt-4 border-t border-slate-100 space-y-3">
+          <div class="text-xs font-extrabold text-slate-700">تأكيد أعمدة شيت البيك أب (<span id="puTempFileName" class="text-pdc-amber-dark"></span> - <span id="puTempRowCount">0</span> شحنة):</div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+            <div>
+              <label class="block font-bold text-slate-600 mb-1">رقم الشحنة (AWB) *</label>
+              <select id="puColAwb" class="w-full rounded-xl border border-slate-300 bg-slate-50 px-2.5 py-2 font-bold"></select>
+            </div>
+            <div>
+              <label class="block font-bold text-slate-600 mb-1">عمود العنوان (Address) *</label>
+              <select id="puColAddress" class="w-full rounded-xl border border-slate-300 bg-slate-50 px-2.5 py-2 font-bold"></select>
+            </div>
+            <div>
+              <label class="block font-bold text-slate-600 mb-1">عمود المحافظة (Governorate)</label>
+              <select id="puColGov" class="w-full rounded-xl border border-slate-300 bg-slate-50 px-2.5 py-2 font-bold"></select>
+            </div>
+            <div>
+              <label class="block font-bold text-slate-600 mb-1">عمود المدينة (City)</label>
+              <select id="puColCity" class="w-full rounded-xl border border-slate-300 bg-slate-50 px-2.5 py-2 font-bold"></select>
+            </div>
+          </div>
+          <button id="runCodingBtn" type="button" class="w-full py-3 rounded-xl bg-pdc-amber hover:bg-pdc-amber-dark text-pdc-bronze text-sm font-black shadow-sm transition">
+            ⚡ تشغيل التكويد الذكي الآن
+          </button>
+
+          <!-- Progress Bar -->
+          <div id="codingProgressWrap" class="hidden mt-3 space-y-1.5">
+            <div class="flex items-center justify-between text-xs font-extrabold text-slate-700">
+              <span>جاري مطابقة وتكويد العناوين بذكاء...</span>
+              <span id="codingProgressText" class="tabular-nums text-pdc-teal-dark">0%</span>
+            </div>
+            <div class="w-full h-2.5 bg-slate-200 rounded-full overflow-hidden">
+              <div id="codingProgressBar" class="h-full bg-pdc-teal transition-all duration-150" style="width: 0%"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- KPI Summary -->
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div class="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm">
+          <div class="text-xs font-bold text-slate-500">إجمالي الشحنات</div>
+          <div id="puKpiTotal" class="text-2xl font-black text-slate-800 mt-1 tabular-nums">0</div>
+        </div>
+        <div class="bg-white rounded-2xl border border-emerald-200 bg-emerald-50/40 p-3.5 shadow-sm">
+          <div class="text-xs font-bold text-emerald-700">ثقة عالية (≥ 75%)</div>
+          <div id="puKpiHigh" class="text-2xl font-black text-emerald-600 mt-1 tabular-nums">0</div>
+        </div>
+        <div class="bg-white rounded-2xl border border-amber-200 bg-amber-50/40 p-3.5 shadow-sm">
+          <div class="text-xs font-bold text-amber-800">تحتاج مراجعة (45%-74%)</div>
+          <div id="puKpiMed" class="text-2xl font-black text-amber-600 mt-1 tabular-nums">0</div>
+        </div>
+        <div class="bg-white rounded-2xl border border-red-200 bg-red-50/40 p-3.5 shadow-sm">
+          <div class="text-xs font-bold text-red-700">غير متطابقة (&lt; 45%)</div>
+          <div id="puKpiLow" class="text-2xl font-black text-red-600 mt-1 tabular-nums">0</div>
+        </div>
+      </div>
+
+      <!-- Coded Results Table -->
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <div class="px-4 py-3.5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 bg-slate-50/70">
+          <input id="puSearchInput" type="text" placeholder="بحث برقم AWB أو العنوان أو الفرع..." class="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold outline-none focus:border-pdc-teal w-full sm:w-64" />
+          <div class="flex flex-wrap items-center gap-2">
+            <button id="exportCodedExcelBtn" type="button" class="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold transition shadow-sm">
+              ⬇️ تصدير Excel مكوّد
+            </button>
+            <button id="exportCodedCsvBtn" type="button" class="px-3.5 py-1.5 rounded-xl bg-pdc-teal hover:bg-pdc-teal-dark text-white text-xs font-extrabold transition shadow-sm">
+              ⬇️ تصدير CSV
+            </button>
+            <button id="clearCodedBtn" type="button" class="px-3.5 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-xs font-extrabold transition">
+              🗑️ مسح القديم
+            </button>
+          </div>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-right text-xs border-collapse">
+            <thead>
+              <tr class="bg-slate-100 text-slate-600 font-extrabold border-b border-slate-200 whitespace-nowrap">
+                <th class="px-3 py-2.5">#</th>
+                <th class="px-3 py-2.5">AWB</th>
+                <th class="px-3 py-2.5">الفرع المقترح للتوزيع</th>
+                <th class="px-3 py-2.5">نسبة التطابق</th>
+                <th class="px-3 py-2.5">المحافظة / المدينة</th>
+                <th class="px-3 py-2.5">عنوان الشحنة الجديدة</th>
+                <th class="px-3 py-2.5">أقرب عنوان مسلّم (للمراجعة)</th>
+              </tr>
+            </thead>
+            <tbody id="puTableBody" class="divide-y divide-slate-100 font-semibold">
+              <tr><td colspan="7" class="px-4 py-8 text-center text-slate-400 font-bold">ارفع شيت البيك أب وشغّل التكويد الذكي لعرض النتائج.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========================================== -->
+    <!-- TAB 3: Instant & Batch Lookup              -->
+    <!-- ========================================== -->
+    <section id="tab-lookup" class="tab-panel hidden space-y-4">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+
+        <!-- Single Scan Lookup -->
+        <div class="lg:col-span-5 bg-white rounded-2xl border-2 border-pdc-teal/30 shadow-sm p-5">
+          <h2 class="text-base font-extrabold text-slate-800 mb-1">استعلام فوري (برقم الشحنة أو بالعنوان)</h2>
+          <p class="text-xs text-slate-500 font-semibold mb-3">اضرب رقم الـ <strong>AWB</strong> بالإسكانر، أو <strong>انسخ أي عنوان</strong> والصقه هنا للبحث فوراً عن فرع توزيعه.</p>
+
+          <div class="flex gap-2">
+            <input id="singleLookupInput" type="text" placeholder="AWB أو الصق عنوان الشحنة هنا..." class="flex-1 rounded-xl border-2 border-slate-300 focus:border-pdc-teal bg-slate-50 focus:bg-white px-4 py-3 text-sm sm:text-base font-black outline-none transition" />
+            <button id="singleLookupBtn" type="button" class="px-4 py-2 rounded-xl bg-pdc-teal hover:bg-pdc-teal-dark text-white text-sm font-extrabold transition shrink-0">
+              استعلام
+            </button>
+          </div>
+
+          <div id="singleLookupResult" class="mt-4 rounded-2xl border-2 border-dashed border-slate-200 bg-slate-50 p-5 text-center text-slate-400 text-sm font-bold">
+            في انتظار إدخال رقم شحنة أو عنوان...
+          </div>
+        </div>
+
+        <!-- Batch Lookup -->
+        <div class="lg:col-span-7 bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
+          <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-3">
+            <div>
+              <h2 class="text-base font-extrabold text-slate-800">الاستعلام المجمّع (Batch Search)</h2>
+              <p class="text-xs text-slate-500 font-semibold">الصق 10 أو 50 رقم شحنة تحت بعض (أو مفصولين بمسافة/فاصلة) واسحب بيهم إكسل.</p>
+            </div>
+            <div class="flex gap-2">
+              <button id="runBatchLookupBtn" type="button" class="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold transition">
+                🔎 بحث مجمّع
+              </button>
+              <button id="exportBatchExcelBtn" type="button" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold transition">
+                ⬇️ تصدير Excel
+              </button>
+            </div>
+          </div>
+
+          <textarea id="batchLookupInput" rows="4" dir="ltr" placeholder="EDC1001&#10;EDC1002&#10;EDC1003" class="w-full rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:border-pdc-teal p-3 text-xs sm:text-sm font-bold outline-none transition tabular-nums"></textarea>
+
+          <div class="mt-4 overflow-x-auto border border-slate-200 rounded-xl">
+            <table class="w-full text-right text-xs border-collapse">
+              <thead>
+                <tr class="bg-slate-100 text-slate-600 font-extrabold border-b border-slate-200 whitespace-nowrap">
+                  <th class="px-3 py-2">#</th>
+                  <th class="px-3 py-2">AWB</th>
+                  <th class="px-3 py-2">الفرع المقترح</th>
+                  <th class="px-3 py-2">نسبة التطابق</th>
+                  <th class="px-3 py-2">المحافظة / المدينة</th>
+                  <th class="px-3 py-2">الحالة</th>
+                </tr>
+              </thead>
+              <tbody id="batchTableBody" class="divide-y divide-slate-100 font-semibold">
+                <tr><td colspan="6" class="px-4 py-6 text-center text-slate-400 font-bold">النتائج المجمّعة ستظهر هنا.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========================================== -->
+    <!-- TAB 4: Warehouse Pickup Receiving & Sort   -->
+    <!-- ========================================== -->
+    <section id="tab-receive" class="tab-panel hidden space-y-4">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+
+        <!-- Right Side: Scanner & Instant Result Card (Matching Tab 3 Style) -->
+        <div class="lg:col-span-5 bg-white rounded-2xl border-2 border-pdc-amber/60 shadow-sm p-5">
+          <h2 class="text-base font-extrabold text-slate-800 mb-1">استلام عربية بيك أب (فرز + تسجيل للويرهاوس)</h2>
+          <p class="text-xs text-slate-500 font-semibold mb-3">اضرب كل شحنة بالإسكانر وهي نازلة من العربية: هيظهرلك <strong>فرع الفرز والعنوان</strong> هنا، وتتسجل في الجدول الشمال للاستلام على الويرهاوس.</p>
+
+          <div class="flex gap-2">
+            <input id="recvScanInput" type="text" autocomplete="off" dir="ltr" placeholder="وجّه الإسكانر واضرب رقم الـ AWB ثم Enter..." class="flex-1 rounded-xl border-2 border-slate-300 focus:border-pdc-amber bg-slate-50 focus:bg-white px-4 py-3 text-sm sm:text-base font-black outline-none transition tabular-nums" />
+            <button id="recvScanBtn" type="button" class="px-5 py-2 rounded-xl bg-pdc-amber hover:bg-pdc-amber-dark text-pdc-bronze text-sm font-black transition shrink-0">
+              سكان
+            </button>
+          </div>
+
+          <div id="recvBanner" class="mt-4 rounded-2xl border-2 border-dashed border-slate-200 bg-slate-50 p-5 text-center text-sm font-bold text-slate-400">
+            جاهز لاستلام أول شحنة من عربية البيك أب...
+          </div>
+        </div>
+
+        <!-- Left Side: KPIs + Export + Receiving Log Table -->
+        <div class="lg:col-span-7 space-y-3">
+          <!-- KPI Cards -->
+          <div class="grid grid-cols-3 gap-3">
+            <div class="bg-white rounded-2xl border border-slate-200 p-3 text-center shadow-sm">
+              <div class="text-xs font-bold text-slate-500">إجمالي ما تم مسحه</div>
+              <div id="recvKpiTotal" class="text-2xl font-black text-slate-800 mt-0.5 tabular-nums">0</div>
+            </div>
+            <div class="bg-white rounded-2xl border border-emerald-200 bg-emerald-50/40 p-3 text-center shadow-sm">
+              <div class="text-xs font-bold text-emerald-700">موجودة في البيك أب</div>
+              <div id="recvKpiOk" class="text-2xl font-black text-emerald-600 mt-0.5 tabular-nums">0</div>
+            </div>
+            <div class="bg-white rounded-2xl border border-red-200 bg-red-50/40 p-3 text-center shadow-sm">
+              <div class="text-xs font-bold text-red-700">مفلّتة بيك أب</div>
+              <div id="recvKpiMissing" class="text-2xl font-black text-red-600 mt-0.5 tabular-nums">0</div>
+            </div>
+          </div>
+
+          <!-- Receiving Log Table Card -->
+          <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            <div class="px-4 py-3 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <span class="text-sm font-extrabold text-slate-800">سجل الشحنات الممسوحة للاستلام</span>
+                <span id="recvCloudStatus" class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-200 text-slate-600">محلي</span>
+              </div>
+              <div class="flex items-center gap-2">
+                <button id="exportRecvExcelBtn" type="button" class="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold transition shadow-sm">
+                  ⬇️ تصدير Excel للاستلام
+                </button>
+                <button id="clearRecvBtn" type="button" class="px-3 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-xs font-extrabold transition">
+                  🗑️ تصفير
+                </button>
+              </div>
+            </div>
+            <div class="overflow-x-auto max-h-[420px] overflow-y-auto">
+              <table class="w-full text-right text-xs border-collapse">
+                <thead class="sticky top-0 z-10">
+                  <tr class="bg-slate-100 text-slate-600 font-extrabold border-b border-slate-200 whitespace-nowrap">
+                    <th class="px-3 py-2.5">#</th>
+                    <th class="px-3 py-2.5">وقت السكان</th>
+                    <th class="px-3 py-2.5">AWB</th>
+                    <th class="px-3 py-2.5">الحالة</th>
+                    <th class="px-3 py-2.5">الفرع المقترح للفرز</th>
+                    <th class="px-3 py-2.5">المحافظة / المدينة</th>
+                  </tr>
+                </thead>
+                <tbody id="recvTableBody" class="divide-y divide-slate-100 font-semibold">
+                  <tr><td colspan="6" class="px-4 py-8 text-center text-slate-400 font-bold">لا توجد شحنات ممسوحة بعد.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+  </main>
+
+  <footer class="bg-white border-t border-slate-200 py-3 px-4 text-center text-xs text-slate-500 font-semibold">
+    PDC Operations Control — نظام التكويد الذكي للعناوين ومنع الـ Wrong Sort
+  </footer>
+
+  <script>
+    (function () {
+      'use strict';
+
+      // ============================================================
+      // State & Storage (IndexedDB for large deliveredDB)
+      // ============================================================
+      const STORAGE_DB_KEY = 'pdc_smart_sort_db_v1';
+      const STORAGE_PICKUP_KEY = 'pdc_smart_sort_pickup_v1';
+      const IDB_NAME = 'pdc_smart_sort_idb';
+      const IDB_STORE = 'delivered_db';
+      const IDB_RECORD_KEY = 'main';
+
+      let deliveredDB = [];     // { branch, gov, city, address, normAddr, tokens, normGov, normCity }
+      let tokenIndex = new Map(); // inverted index: token -> array of record indices
+      let cityIndex = new Map();  // normCity -> array of record indices
+      let govIndex = new Map();   // normGov -> array of record indices
+      let codedPickups = [];    // { awb, gov, city, address, suggestedBranch, confidence, matchStatus, matchedAddress, rawRow }
+      let batchResults = [];
+      let tempDbRows = [];
+      let tempPickupRows = [];
+      let receiveLogs = [];
+      let isAdmin = false;
+      const ADMIN_PASS = 'PDC2026';
+
+      const $ = (id) => document.getElementById(id);
+
+      // ============================================================
+      // Admin Password Lock Logic
+      // ============================================================
+      function updateAdminUI() {
+        $('adminLockIcon').textContent = isAdmin ? '🔓' : '🔒';
+        $('adminLockLabel').textContent = isAdmin ? 'خروج المشرف' : 'دخول المشرف';
+        document.querySelectorAll('.admin-only-tab').forEach(btn => {
+          btn.classList.toggle('opacity-50', !isAdmin);
+        });
+      }
+
+      function switchTab(target) {
+        if ((target === 'tab-db' || target === 'tab-pickup') && !isAdmin) {
+          $('adminPassInput').value = '';
+          $('adminPassError').classList.add('hidden');
+          $('adminModal').classList.remove('hidden');
+          $('adminModal').classList.add('flex');
+          $('adminPassInput').focus();
+          return;
+        }
+        document.querySelectorAll('.tab-panel').forEach(p => p.classList.add('hidden'));
+        $(target).classList.remove('hidden');
+        document.querySelectorAll('.nav-tab').forEach(b => {
+          const isRecv = b.dataset.tab === 'tab-receive';
+          b.className = isRecv
+            ? 'nav-tab px-3.5 py-2 rounded-xl text-xs sm:text-sm font-extrabold bg-pdc-amber-light text-pdc-bronze border border-pdc-amber/40 hover:bg-pdc-amber/20 transition'
+            : 'nav-tab px-3.5 py-2 rounded-xl text-xs sm:text-sm font-extrabold bg-slate-100 text-slate-700 hover:bg-slate-200 transition';
+        });
+        const activeBtn = document.querySelector(`.nav-tab[data-tab="${target}"]`);
+        if (activeBtn) {
+          activeBtn.className = 'nav-tab px-3.5 py-2 rounded-xl text-xs sm:text-sm font-extrabold bg-pdc-teal text-white shadow-sm transition';
+        }
+        if (target === 'tab-lookup') $('singleLookupInput').focus();
+        if (target === 'tab-receive') $('recvScanInput').focus();
+      }
+
+      $('adminToggleBtn').addEventListener('click', () => {
+        if (isAdmin) {
+          isAdmin = false;
+          updateAdminUI();
+          switchTab('tab-lookup');
+          showToast('تم قفل وضع المشرف', '🔒');
+        } else {
+          $('adminPassInput').value = '';
+          $('adminPassError').classList.add('hidden');
+          $('adminModal').classList.remove('hidden');
+          $('adminModal').classList.add('flex');
+          $('adminPassInput').focus();
+        }
+      });
+
+      $('adminCancelBtn').addEventListener('click', () => {
+        $('adminModal').classList.add('hidden');
+        $('adminModal').classList.remove('flex');
+      });
+
+      function attemptAdminLogin() {
+        if ($('adminPassInput').value === ADMIN_PASS) {
+          isAdmin = true;
+          updateAdminUI();
+          $('adminModal').classList.add('hidden');
+          $('adminModal').classList.remove('flex');
+          showToast('تم فتح وضع المشرف بنجاح', '🔓');
+          switchTab('tab-db');
+        } else {
+          $('adminPassError').classList.remove('hidden');
+        }
+      }
+      $('adminLoginBtn').addEventListener('click', attemptAdminLogin);
+      $('adminPassInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') attemptAdminLogin(); });
+
+      // Toast
+      let toastTimer = null;
+      function showToast(msg, icon = 'ℹ️') {
+        $('toastIcon').textContent = icon;
+        $('toastMsg').textContent = msg;
+        $('toastBox').classList.remove('hidden');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => $('toastBox').classList.add('hidden'), 3200);
+      }
+
+      // Tabs
+      document.querySelectorAll('.nav-tab').forEach(btn => {
+        btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+      });
+
+      // ============================================================
+      // Smart Arabic/English Text Normalization & Fuzzy Matching
+      // ============================================================
+      const STOP_WORDS = new Set([
+        'شارع', 'ش', 'بجوار', 'امام', 'أمام', 'خلف', 'فوق', 'تحت', 'منطقة', 'حي', 'قسم', 'مركز', 'قرية',
+        'عمارة', 'برج', 'عقار', 'دور', 'شقة', 'الدور', 'بوابة', 'مدخل', 'رقم', 'مبنى', 'قطعة', 'مجاورة',
+        'ستريت', 'st', 'street', 'rd', 'road', 'apt', 'floor', 'building', 'near', 'beside', 'front',
+        'في', 'من', 'على', 'الى', 'إلى', 'عن', 'مع', 'ال', 'و', 'او', 'أو', 'عند', 'ناحية', 'مصر', 'egypt'
+      ]);
+
+      function normalizeArabic(text) {
+        if (!text) return '';
+        let s = String(text).toLowerCase();
+        // Remove diacritics
+        s = s.replace(/[\u064B-\u065F\u0670]/g, '');
+        // Unify Arabic letters
+        s = s.replace(/[أإآٱ]/g, 'ا');
+        s = s.replace(/ة/g, 'ه');
+        s = s.replace(/ى/g, 'ي');
+        s = s.replace(/ؤ/g, 'و');
+        s = s.replace(/ئ/g, 'ي');
+        // Replace punctuation/symbols with spaces
+        s = s.replace(/[^\u0600-\u06FFa-z0-9\s]/g, ' ');
+        // Normalize common abbreviations
+        s = s.replace(/\s+/g, ' ').trim();
+        return s;
+      }
+
+      function tokenize(normStr) {
+        if (!normStr) return [];
+        return Array.from(new Set(
+          normStr
+            .split(' ')
+            .filter(w => w.length >= 2 && !STOP_WORDS.has(w))
+            .map(w => w.startsWith('ال') && w.length > 4 ? w.slice(2) : w)
+        ));
+      }
+
+      function getBigrams(str) {
+        const s = str.replace(/\s+/g, '');
+        const bg = new Set();
+        for (let i = 0; i < s.length - 1; i++) bg.add(s.slice(i, i + 2));
+        return bg;
+      }
+
+      function diceSimilarity(a, b) {
+        if (!a || !b) return 0;
+        if (a === b) return 1;
+        const bgA = getBigrams(a);
+        const bgB = getBigrams(b);
+        if (bgA.size === 0 || bgB.size === 0) return 0;
+        let inter = 0;
+        bgA.forEach(x => { if (bgB.has(x)) inter++; });
+        return (2 * inter) / (bgA.size + bgB.size);
+      }
+
+      function buildSearchIndex() {
+        tokenIndex = new Map();
+        cityIndex = new Map();
+        govIndex = new Map();
+        for (let i = 0; i < deliveredDB.length; i++) {
+          const r = deliveredDB[i];
+          if (r.normCity) {
+            if (!cityIndex.has(r.normCity)) cityIndex.set(r.normCity, []);
+            cityIndex.get(r.normCity).push(i);
+          }
+          if (r.normGov) {
+            if (!govIndex.has(r.normGov)) govIndex.set(r.normGov, []);
+            govIndex.get(r.normGov).push(i);
+          }
+          for (const tok of r.tokens) {
+            if (!tokenIndex.has(tok)) tokenIndex.set(tok, []);
+            tokenIndex.get(tok).push(i);
+          }
+        }
+      }
+
+      // Fast Candidate-Based Address Matching
+      function findBestMatch(address, gov, city) {
+        if (deliveredDB.length === 0) {
+          return { branch: 'لا توجد قاعدة', confidence: 0, status: 'غير متطابقة', matchedAddress: '-' };
+        }
+
+        const normAddr = normalizeArabic(address);
+        const tokens = tokenize(normAddr);
+        const normGov = normalizeArabic(gov);
+        const normCity = normalizeArabic(city);
+
+        // Step 1: Collect candidate indices using inverted index + city + gov (avoids scanning entire DB!)
+        const hitCounts = new Map();
+        for (const t of tokens) {
+          const list = tokenIndex.get(t);
+          if (!list) continue;
+          // Ignore overly common tokens to keep speed blazing fast
+          if (list.length > 600) continue;
+          for (let j = 0; j < list.length; j++) {
+            const idx = list[j];
+            hitCounts.set(idx, (hitCounts.get(idx) || 0) + 1);
+          }
+        }
+
+        // Convert top hitCounts into candidate list (max 150 candidates)
+        let candidates = [];
+        if (hitCounts.size > 0) {
+          candidates = Array.from(hitCounts.entries())
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 150)
+            .map(entry => entry[0]);
+        }
+
+        // If too few token hits, supplement with city or gov index (capped)
+        if (candidates.length < 30 && normCity && cityIndex.has(normCity)) {
+          const cList = cityIndex.get(normCity);
+          for (let j = 0; j < Math.min(cList.length, 100); j++) candidates.push(cList[j]);
+        }
+        if (candidates.length < 20 && normGov && govIndex.has(normGov)) {
+          const gList = govIndex.get(normGov);
+          for (let j = 0; j < Math.min(gList.length, 80); j++) candidates.push(gList[j]);
+        }
+
+        // Deduplicate candidates
+        const uniqueCandidates = Array.from(new Set(candidates));
+
+        let bestScore = -1;
+        let bestRec = null;
+
+        for (let i = 0; i < uniqueCandidates.length; i++) {
+          const rec = deliveredDB[uniqueCandidates[i]];
+          let addrScore = 0;
+          if (normAddr && rec.normAddr) {
+            if (normAddr === rec.normAddr) {
+              addrScore = 1;
+            } else {
+              let overlap = 0;
+              for (const t of tokens) {
+                if (rec.tokens.includes(t)) overlap++;
+              }
+              const tokenScore = tokens.length > 0 ? overlap / Math.max(tokens.length, Math.min(rec.tokens.length, 6)) : 0;
+              // Only compute expensive bigrams if there's already partial overlap or very short candidate list
+              const charScore = (overlap > 0 || uniqueCandidates.length <= 40) ? diceSimilarity(normAddr, rec.normAddr) : 0;
+              addrScore = Math.max(tokenScore * 0.85, charScore * 0.9, (tokenScore * 0.55 + charScore * 0.45));
+            }
+          }
+
+          let cityBonus = 0;
+          if (normCity && rec.normCity) {
+            if (normCity === rec.normCity || normCity.includes(rec.normCity) || rec.normCity.includes(normCity)) cityBonus = 0.2;
+          }
+          let govBonus = 0;
+          if (normGov && rec.normGov) {
+            if (normGov === rec.normGov || normGov.includes(rec.normGov) || rec.normGov.includes(normGov)) govBonus = 0.1;
+          }
+
+          const total = Math.min(1, addrScore * 0.72 + cityBonus + govBonus);
+          if (total > bestScore) {
+            bestScore = total;
+            bestRec = rec;
+            if (total >= 0.99) break; // Perfect match found
+          }
+        }
+
+        const pct = Math.max(0, Math.round((bestScore < 0 ? 0 : bestScore) * 100));
+        let status = 'غير متطابقة';
+        if (pct >= 75) status = 'متطابقة (ثقة عالية)';
+        else if (pct >= 45) status = 'تحتاج مراجعة';
+
+        return {
+          branch: bestRec ? bestRec.branch : 'غير معروف',
+          confidence: pct,
+          status,
+          matchedAddress: bestRec ? bestRec.address : '-',
+        };
+      }
+
+      // ============================================================
+      // File Parsing Helpers
+      // ============================================================
+      function readSpreadsheet(file, cb) {
+        const reader = new FileReader();
+        reader.onload = (e) => {
+          try {
+            const data = new Uint8Array(e.target.result);
+            const wb = XLSX.read(data, { type: 'array' });
+            const sheet = wb.Sheets[wb.SheetNames[0]];
+            const rows = XLSX.utils.sheet_to_json(sheet, { defval: '', raw: false });
+            cb(rows);
+          } catch (err) {
+            showToast('خطأ في قراءة الملف', '❌');
+          }
+        };
+        reader.readAsArrayBuffer(file);
+      }
+
+      function fillSelectOptions(selectEl, headers, patterns, optional = false) {
+        let html = optional ? `<option value="">-- بدون --</option>` : '';
+        html += headers.map(h => `<option value="${h}">${h}</option>`).join('');
+        selectEl.innerHTML = html;
+
+        for (const p of patterns) {
+          const match = headers.find(h => h.toLowerCase().includes(p.toLowerCase()));
+          if (match) { selectEl.value = match; break; }
+        }
+      }
+
+      // ============================================================
+      // IndexedDB Helpers (Large persistent storage for deliveredDB)
+      // ============================================================
+      function openIDB() {
+        return new Promise((resolve, reject) => {
+          const req = indexedDB.open(IDB_NAME, 1);
+          req.onupgradeneeded = (e) => {
+            const db = e.target.result;
+            if (!db.objectStoreNames.contains(IDB_STORE)) {
+              db.createObjectStore(IDB_STORE);
+            }
+          };
+          req.onsuccess = (e) => resolve(e.target.result);
+          req.onerror = (e) => reject(e.target.error);
+        });
+      }
+
+      async function idbSet(key, value) {
+        const db = await openIDB();
+        return new Promise((resolve, reject) => {
+          const tx = db.transaction(IDB_STORE, 'readwrite');
+          tx.objectStore(IDB_STORE).put(value, key);
+          tx.oncomplete = () => resolve();
+          tx.onerror = (e) => reject(e.target.error);
+        });
+      }
+
+      async function idbGet(key) {
+        const db = await openIDB();
+        return new Promise((resolve, reject) => {
+          const tx = db.transaction(IDB_STORE, 'readonly');
+          const req = tx.objectStore(IDB_STORE).get(key);
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = (e) => reject(e.target.error);
+        });
+      }
+
+      function hydrateRecord(r) {
+        const normAddr = r.normAddr || normalizeArabic(r.address);
+        return {
+          branch: r.branch || '',
+          gov: r.gov || '',
+          city: r.city || '',
+          address: r.address || '',
+          normAddr,
+          tokens: r.tokens && r.tokens.length ? r.tokens : tokenize(normAddr),
+          normGov: r.normGov || normalizeArabic(r.gov),
+          normCity: r.normCity || normalizeArabic(r.city),
+        };
+      }
+
+      // ============================================================
+      // TAB 1: Delivered Database Management
+      // ============================================================
+      function saveDB() {
+        // Save compact version (no duplicated derived fields) into IndexedDB
+        const compact = deliveredDB.map(r => ({
+          branch: r.branch,
+          gov: r.gov,
+          city: r.city,
+          address: r.address,
+        }));
+        idbSet(IDB_RECORD_KEY, compact).catch(() => {
+          try {
+            localStorage.setItem(STORAGE_DB_KEY, JSON.stringify(compact));
+          } catch (e) {
+            showToast('تعذر الحفظ التلقائي — استخدم زر حفظ نسخة احتياطية JSON', '⚠️');
+          }
+        });
+      }
+
+      function refreshDbUI() {
+        const branches = new Set(deliveredDB.map(r => r.branch).filter(Boolean));
+        const govs = new Set(deliveredDB.map(r => r.gov).filter(Boolean));
+        $('headerDbCount').textContent = deliveredDB.length;
+        $('dbStatTotal').textContent = deliveredDB.length;
+        $('dbStatBranches').textContent = branches.size;
+        $('dbStatGovs').textContent = govs.size;
+
+        const q = normalizeArabic($('dbSearchInput').value);
+        const filtered = deliveredDB
+          .filter(r => !q || r.normAddr.includes(q) || normalizeArabic(r.branch).includes(q) || r.normCity.includes(q))
+          .slice(0, 100);
+
+        if (filtered.length === 0) {
+          $('dbTableBody').innerHTML = `<tr><td colspan="5" class="px-4 py-8 text-center text-slate-400 font-bold">لا توجد سجلات مطابقة.</td></tr>`;
+          return;
+        }
+        $('dbTableBody').innerHTML = filtered.map((r, i) => `
+          <tr class="hover:bg-slate-50">
+            <td class="px-3 py-2 text-slate-400 tabular-nums">${i + 1}</td>
+            <td class="px-3 py-2 font-extrabold text-pdc-teal-dark whitespace-nowrap">${r.branch}</td>
+            <td class="px-3 py-2 whitespace-nowrap">${r.gov || '-'}</td>
+            <td class="px-3 py-2 whitespace-nowrap">${r.city || '-'}</td>
+            <td class="px-3 py-2 text-slate-700">${r.address}</td>
+          </tr>
+        `).join('');
+      }
+
+      $('dbFileInput').addEventListener('change', (e) => {
+        const f = e.target.files[0];
+        if (!f) return;
+        readSpreadsheet(f, (rows) => {
+          if (!rows.length) return showToast('الملف فارغ', '⚠️');
+          tempDbRows = rows;
+          const headers = Object.keys(rows[0]);
+          $('dbTempFileName').textContent = f.name;
+          $('dbTempRowCount').textContent = rows.length;
+          fillSelectOptions($('dbColAddress'), headers, ['address', 'عنوان', 'addr']);
+          fillSelectOptions($('dbColBranch'), headers, ['current branch', 'branch', 'station', 'hub', 'فرع', 'محطة']);
+          fillSelectOptions($('dbColGov'), headers, ['governorate', 'gov', 'محافظة'], true);
+          fillSelectOptions($('dbColCity'), headers, ['city', 'area', 'مدينة', 'منطقة'], true);
+          $('dbMappingBox').classList.remove('hidden');
+        });
+      });
+
+      $('dbMergeBtn').addEventListener('click', () => {
+        const cAddr = $('dbColAddress').value;
+        const cBranch = $('dbColBranch').value;
+        const cGov = $('dbColGov').value;
+        const cCity = $('dbColCity').value;
+
+        let added = 0;
+        const existingKeys = new Set(deliveredDB.map(r => r.branch + '|' + r.normAddr));
+
+        for (const row of tempDbRows) {
+          const address = String(row[cAddr] || '').trim();
+          const branch = String(row[cBranch] || '').trim();
+          if (!address || !branch) continue;
+          const gov = cGov ? String(row[cGov] || '').trim() : '';
+          const city = cCity ? String(row[cCity] || '').trim() : '';
+          const normAddr = normalizeArabic(address);
+          const key = branch + '|' + normAddr;
+          if (existingKeys.has(key)) continue;
+
+          deliveredDB.push({
+            branch, gov, city, address,
+            normAddr,
+            tokens: tokenize(normAddr),
+            normGov: normalizeArabic(gov),
+            normCity: normalizeArabic(city),
+          });
+          existingKeys.add(key);
+          added++;
+        }
+
+        buildSearchIndex();
+        saveDB();
+        refreshDbUI();
+        $('dbMappingBox').classList.add('hidden');
+        $('dbFileInput').value = '';
+        showToast(`تم دمج ${added} عنوان جديد في قاعدة البيانات بنجاح!`, '✅');
+      });
+
+      $('dbSearchInput').addEventListener('input', refreshDbUI);
+
+      $('exportDbJsonBtn').addEventListener('click', () => {
+        if (!deliveredDB.length) return showToast('القاعدة فارغة', '⚠️');
+        const blob = new Blob([JSON.stringify(deliveredDB)], { type: 'application/json' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = `PDC_Delivered_Address_DB_${new Date().toISOString().slice(0, 10)}.json`;
+        a.click();
+        showToast('تم حفظ النسخة الاحتياطية بنجاح', '✅');
+      });
+
+      $('importDbJsonInput').addEventListener('change', (e) => {
+        const f = e.target.files[0];
+        if (!f) return;
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          try {
+            const parsed = JSON.parse(ev.target.result);
+            if (!Array.isArray(parsed)) throw new Error();
+            deliveredDB = parsed.map(hydrateRecord);
+            buildSearchIndex();
+            saveDB();
+            refreshDbUI();
+            showToast(`تم استرجاع ${deliveredDB.length} عنوان`, '✅');
+          } catch (err) {
+            showToast('ملف JSON غير صالح', '❌');
+          }
+        };
+        reader.readAsText(f);
+      });
+
+      $('clearDbBtn').addEventListener('click', () => {
+        if (!deliveredDB.length) return;
+        deliveredDB = [];
+        tokenIndex.clear();
+        cityIndex.clear();
+        govIndex.clear();
+        saveDB();
+        refreshDbUI();
+        showToast('تم مسح قاعدة العناوين', '🗑️');
+      });
+
+      $('loadDemoDbBtn').addEventListener('click', () => {
+        const demo = [
+          { branch: 'Tanta Hub', gov: 'Algharbia', city: 'Tanta', address: 'شارع البحر برج الصفا أمام مستشفى الجامعة طنطا' },
+          { branch: 'Maadi Station', gov: 'Cairo', city: 'Maadi', address: 'شارع 9 المعادي بجوار محطة مترو ثكنات المعادي عمارة 14' },
+          { branch: 'Alexandria Hub', gov: 'Alexandria', city: 'Smouha', address: 'سموحة شارع فوزي معاذ برج النيل الدور 3' },
+          { branch: 'Nasr City Hub', gov: 'Cairo', city: 'Nasr City', address: 'مدينة نصر الحي العاشر شارع مهدي عرفة برج الإيمان' },
+          { branch: 'October Station', gov: 'Giza', city: '6th October', address: 'الحصري الحي السابع مول زمزم أمام مسجد الحصري أكتوبر' },
+        ];
+        deliveredDB = demo.map(d => {
+          const normAddr = normalizeArabic(d.address);
+          return { ...d, normAddr, tokens: tokenize(normAddr), normGov: normalizeArabic(d.gov), normCity: normalizeArabic(d.city) };
+        });
+        buildSearchIndex();
+        saveDB();
+        refreshDbUI();
+        showToast('تم تحميل داتا تسليمات تجريبية (5 فروع)', '✅');
+      });
+
+      // ============================================================
+      // TAB 2: Pickup Auto-Coding
+      // ============================================================
+      function savePickups() {
+        try { localStorage.setItem(STORAGE_PICKUP_KEY, JSON.stringify(codedPickups)); } catch (e) {}
+        if (typeof window.__saveCloudPickups === 'function') {
+          window.__saveCloudPickups(codedPickups);
+        }
+      }
+
+      window.__applyCloudPickups = (items) => {
+        if (!Array.isArray(items)) return;
+        codedPickups = items.map(r => ({ ...r, rawRow: r.rawRow || { AWB: r.awb, Address: r.address, Governorate: r.gov, City: r.city } }));
+        try { localStorage.setItem(STORAGE_PICKUP_KEY, JSON.stringify(codedPickups)); } catch (e) {}
+        refreshPickupUI();
+      };
+
+      function refreshPickupUI() {
+        $('headerPickupCount').textContent = codedPickups.length;
+        $('puKpiTotal').textContent = codedPickups.length;
+        $('puKpiHigh').textContent = codedPickups.filter(r => r.confidence >= 75).length;
+        $('puKpiMed').textContent = codedPickups.filter(r => r.confidence >= 45 && r.confidence < 75).length;
+        $('puKpiLow').textContent = codedPickups.filter(r => r.confidence < 45).length;
+
+        const q = normalizeArabic($('puSearchInput').value);
+        const filtered = codedPickups.filter(r => {
+          if (!q) return true;
+          return r.awb.toLowerCase().includes(q) ||
+                 normalizeArabic(r.suggestedBranch).includes(q) ||
+                 normalizeArabic(r.address).includes(q) ||
+                 normalizeArabic(r.gov).includes(q) ||
+                 normalizeArabic(r.city).includes(q);
+        }).slice(0, 150);
+
+        if (filtered.length === 0) {
+          $('puTableBody').innerHTML = `<tr><td colspan="7" class="px-4 py-8 text-center text-slate-400 font-bold">ارفع شيت البيك أب وشغّل التكويد الذكي لعرض النتائج.</td></tr>`;
+          return;
+        }
+
+        $('puTableBody').innerHTML = filtered.map((r, i) => {
+          const badge = r.confidence >= 75
+            ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+            : r.confidence >= 45
+              ? 'bg-amber-100 text-amber-800 border-amber-200'
+              : 'bg-red-100 text-red-800 border-red-200';
+          return `
+            <tr class="hover:bg-slate-50">
+              <td class="px-3 py-2 text-slate-400 tabular-nums">${i + 1}</td>
+              <td class="px-3 py-2 font-black text-slate-900 tabular-nums whitespace-nowrap" dir="ltr">${r.awb}</td>
+              <td class="px-3 py-2 font-extrabold text-pdc-teal-dark whitespace-nowrap">${r.suggestedBranch}</td>
+              <td class="px-3 py-2"><span class="px-2 py-0.5 rounded-full border text-[11px] font-black tabular-nums ${badge}">${r.confidence}%</span></td>
+              <td class="px-3 py-2 whitespace-nowrap">${r.gov || '-'} / ${r.city || '-'}</td>
+              <td class="px-3 py-2 text-slate-700">${r.address}</td>
+              <td class="px-3 py-2 text-slate-500">${r.matchedAddress}</td>
+            </tr>
+          `;
+        }).join('');
+      }
+
+      $('pickupFileInput').addEventListener('change', (e) => {
+        const f = e.target.files[0];
+        if (!f) return;
+        readSpreadsheet(f, (rows) => {
+          if (!rows.length) return showToast('الملف فارغ', '⚠️');
+          tempPickupRows = rows;
+          const headers = Object.keys(rows[0]);
+          $('puTempFileName').textContent = f.name;
+          $('puTempRowCount').textContent = rows.length;
+          fillSelectOptions($('puColAwb'), headers, ['awb', 'barcode', 'tracking', 'رقم']);
+          fillSelectOptions($('puColAddress'), headers, ['address', 'عنوان', 'addr']);
+          fillSelectOptions($('puColGov'), headers, ['governorate', 'gov', 'محافظة'], true);
+          fillSelectOptions($('puColCity'), headers, ['city', 'area', 'مدينة', 'منطقة'], true);
+          $('pickupMappingBox').classList.remove('hidden');
+        });
+      });
+
+      $('runCodingBtn').addEventListener('click', () => {
+        if (!tempPickupRows.length) return;
+        const cAwb = $('puColAwb').value;
+        const cAddr = $('puColAddress').value;
+        const cGov = $('puColGov').value;
+        const cCity = $('puColCity').value;
+
+        $('codingProgressWrap').classList.remove('hidden');
+        $('runCodingBtn').disabled = true;
+
+        const total = tempPickupRows.length;
+        let idx = 0;
+        const chunkSize = 25;
+        const newlyCoded = [];
+
+        function processChunk() {
+          const end = Math.min(idx + chunkSize, total);
+          for (; idx < end; idx++) {
+            const row = tempPickupRows[idx];
+            const awb = String(row[cAwb] || '').trim();
+            if (!awb) continue;
+            const address = String(row[cAddr] || '').trim();
+            const gov = cGov ? String(row[cGov] || '').trim() : '';
+            const city = cCity ? String(row[cCity] || '').trim() : '';
+            const match = findBestMatch(address, gov, city);
+            newlyCoded.push({
+              awb,
+              gov,
+              city,
+              address,
+              suggestedBranch: match.branch,
+              confidence: match.confidence,
+              matchStatus: match.status,
+              matchedAddress: match.matchedAddress,
+              rawRow: row,
+            });
+          }
+
+          const pct = Math.round((idx / total) * 100);
+          $('codingProgressText').textContent = pct + '%';
+          $('codingProgressBar').style.width = pct + '%';
+
+          if (idx < total) {
+            setTimeout(processChunk, 0);
+          } else {
+            // Merge cumulatively (update existing AWB if duplicated, otherwise append)
+            const map = new Map(codedPickups.map(r => [r.awb.toLowerCase(), r]));
+            for (const item of newlyCoded) {
+              map.set(item.awb.toLowerCase(), item);
+            }
+            codedPickups = Array.from(map.values());
+            savePickups();
+            refreshPickupUI();
+            $('codingProgressWrap').classList.add('hidden');
+            $('pickupMappingBox').classList.add('hidden');
+            $('runCodingBtn').disabled = false;
+            $('pickupFileInput').value = '';
+            showToast(`تم تكويد ودمج ${newlyCoded.length} شحنة بنجاح!`, '✅');
+          }
+        }
+        processChunk();
+      });
+
+      $('puSearchInput').addEventListener('input', refreshPickupUI);
+
+      function exportCoded(format) {
+        if (!codedPickups.length) return showToast('لا توجد شحنات مكوّدة للتصدير', '⚠️');
+        const rows = codedPickups.map(r => ({
+          ...(r.rawRow || {}),
+          'AWB': r.awb,
+          'الفرع المقترح للتوزيع': r.suggestedBranch,
+          'نسبة التطابق %': r.confidence,
+          'حالة التطابق': r.matchStatus,
+          'أقرب عنوان مسلّم': r.matchedAddress,
+        }));
+        const ws = XLSX.utils.json_to_sheet(rows);
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, 'Coded Pickup');
+        const date = new Date().toISOString().slice(0, 10);
+        if (format === 'xlsx') {
+          XLSX.writeFile(wb, `PDC_Coded_Pickup_${date}.xlsx`);
+        } else {
+          XLSX.writeFile(wb, `PDC_Coded_Pickup_${date}.csv`, { bookType: 'csv' });
+        }
+        showToast(`تم تصدير الشيت المكوّد (${format.toUpperCase()})`, '✅');
+      }
+
+      $('exportCodedExcelBtn').addEventListener('click', () => exportCoded('xlsx'));
+      $('exportCodedCsvBtn').addEventListener('click', () => exportCoded('csv'));
+
+      $('clearCodedBtn').addEventListener('click', () => {
+        if (!codedPickups.length) return;
+        codedPickups = [];
+        savePickups();
+        refreshPickupUI();
+        showToast('تم مسح تكويد البيك أب القديم', '🗑️');
+      });
+
+      $('loadDemoPickupBtn').addEventListener('click', () => {
+        const demo = [
+          { awb: 'EDC1001', gov: 'Algharbia', city: 'Tanta', address: 'شارع البحر بجوار مستشفى الجامعة طنطا' },
+          { awb: 'EDC1002', gov: 'Cairo', city: 'Maadi', address: 'المعادي ش 9 أمام محطة مترو ثكنات المعادي' },
+          { awb: 'EDC1003', gov: 'Alexandria', city: 'Smouha', address: 'فوزي معاذ سموحة برج النيل' },
+          { awb: 'EDC1004', gov: 'Giza', city: '6th October', address: 'مول زمزم الحصري الحي السابع' },
+        ];
+        demo.forEach(d => {
+          const m = findBestMatch(d.address, d.gov, d.city);
+          codedPickups.push({
+            ...d,
+            suggestedBranch: m.branch,
+            confidence: m.confidence,
+            matchStatus: m.status,
+            matchedAddress: m.matchedAddress,
+            rawRow: d,
+          });
+        });
+        savePickups();
+        refreshPickupUI();
+        showToast('تم تكويد 4 شحنات بيك أب تجريبية', '✅');
+      });
+
+      // ============================================================
+      // TAB 3: Single & Batch Lookup
+      // ============================================================
+      function doSingleLookup() {
+        const q = $('singleLookupInput').value.trim();
+        if (!q) return;
+        $('singleLookupInput').value = '';
+        $('singleLookupInput').focus();
+
+        // 1. Try exact AWB match in codedPickups first
+        const found = codedPickups.find(r => r.awb.toLowerCase() === q.toLowerCase());
+        if (found) {
+          const color = found.confidence >= 75 ? 'border-emerald-500 bg-emerald-50 text-emerald-900' : found.confidence >= 45 ? 'border-amber-500 bg-amber-50 text-amber-900' : 'border-red-500 bg-red-50 text-red-900';
+          $('singleLookupResult').className = `mt-4 rounded-2xl border-2 p-5 text-right space-y-2 animate-pop-in ${color}`;
+          $('singleLookupResult').innerHTML = `
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-black px-2.5 py-0.5 rounded-full bg-white/80 tabular-nums" dir="ltr">${found.awb}</span>
+              <span class="text-xs font-black px-2.5 py-0.5 rounded-full bg-white/80">تطابق ${found.confidence}% (من شيت البيك أب)</span>
+            </div>
+            <div class="text-2xl sm:text-3xl font-black pt-1">📍 ${found.suggestedBranch}</div>
+            <div class="text-xs font-bold opacity-85">${found.gov || '-'} • ${found.city || '-'}</div>
+            <div class="text-xs font-semibold pt-2 border-t border-black/10"><strong>العنوان:</strong> ${found.address}</div>
+            <div class="text-xs font-semibold opacity-80"><strong>أقرب عنوان مسلّم:</strong> ${found.matchedAddress}</div>
+          `;
+          return;
+        }
+
+        // 2. Otherwise, treat input as an Address and run smart matching against deliveredDB
+        if (deliveredDB.length === 0) {
+          $('singleLookupResult').className = 'mt-4 rounded-2xl border-2 border-red-400 bg-red-50 p-5 text-center text-red-800 font-bold text-sm animate-pop-in';
+          $('singleLookupResult').textContent = `⚠️ رقم الشحنة غير موجود في بيك أب اليوم، وقاعدة التسليمات فارغة للبحث بالعنوان.`;
+          return;
+        }
+
+        const m = findBestMatch(q, '', '');
+        const color = m.confidence >= 75 ? 'border-emerald-500 bg-emerald-50 text-emerald-900' : m.confidence >= 45 ? 'border-amber-500 bg-amber-50 text-amber-900' : 'border-red-500 bg-red-50 text-red-900';
+        $('singleLookupResult').className = `mt-4 rounded-2xl border-2 p-5 text-right space-y-2 animate-pop-in ${color}`;
+        $('singleLookupResult').innerHTML = `
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-black px-2.5 py-0.5 rounded-full bg-white/80">🔎 استعلام بالعنوان</span>
+            <span class="text-xs font-black px-2.5 py-0.5 rounded-full bg-white/80">تطابق ${m.confidence}% (${m.status})</span>
+          </div>
+          <div class="text-2xl sm:text-3xl font-black pt-1">📍 ${m.branch}</div>
+          <div class="text-xs font-semibold pt-2 border-t border-black/10"><strong>العنوان اللي بحثت به:</strong> ${q}</div>
+          <div class="text-xs font-semibold opacity-85"><strong>أقرب عنوان مسلّم:</strong> ${m.matchedAddress}</div>
+        `;
+      }
+
+      $('singleLookupBtn').addEventListener('click', doSingleLookup);
+      $('singleLookupInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') doSingleLookup(); });
+
+      $('runBatchLookupBtn').addEventListener('click', () => {
+        const raw = $('batchLookupInput').value.trim();
+        if (!raw) return showToast('الصق أرقام الشحنات أولاً', '⚠️');
+        const list = Array.from(new Set(raw.split(/[\s,;]+/).map(s => s.trim()).filter(Boolean)));
+        const map = new Map(codedPickups.map(r => [r.awb.toLowerCase(), r]));
+
+        batchResults = list.map(awb => {
+          const found = map.get(awb.toLowerCase());
+          if (found) return found;
+          return { awb, suggestedBranch: 'غير موجودة', confidence: 0, gov: '-', city: '-', matchStatus: 'غير موجودة في بيك أب اليوم', address: '-' };
+        });
+
+        $('batchTableBody').innerHTML = batchResults.map((r, i) => `
+          <tr class="${r.suggestedBranch === 'غير موجودة' ? 'bg-red-50/60' : 'hover:bg-slate-50'}">
+            <td class="px-3 py-2 text-slate-400 tabular-nums">${i + 1}</td>
+            <td class="px-3 py-2 font-black text-slate-900 tabular-nums" dir="ltr">${r.awb}</td>
+            <td class="px-3 py-2 font-extrabold text-pdc-teal-dark">${r.suggestedBranch}</td>
+            <td class="px-3 py-2 tabular-nums">${r.confidence}%</td>
+            <td class="px-3 py-2">${r.gov || '-'} / ${r.city || '-'}</td>
+            <td class="px-3 py-2 text-xs">${r.matchStatus}</td>
+          </tr>
+        `).join('');
+        showToast(`تم الاستعلام عن ${batchResults.length} شحنة`, '✅');
+      });
+
+      $('exportBatchExcelBtn').addEventListener('click', () => {
+        if (!batchResults.length) return showToast('لا توجد نتائج مجمّعة لتصديرها', '⚠️');
+        const rows = batchResults.map(r => ({
+          'AWB': r.awb,
+          'الفرع المقترح للتوزيع': r.suggestedBranch,
+          'نسبة التطابق %': r.confidence,
+          'المحافظة': r.gov,
+          'المدينة': r.city,
+          'الحالة': r.matchStatus,
+          'العنوان': r.address,
+        }));
+        const ws = XLSX.utils.json_to_sheet(rows);
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, 'Batch Lookup');
+        XLSX.writeFile(wb, `PDC_Batch_Lookup_${new Date().toISOString().slice(0, 10)}.xlsx`);
+        showToast('تم تصدير نتيجة الاستعلام المجمّع', '✅');
+      });
+
+      // Load Persisted Data (IndexedDB first, fallback to localStorage)
+      async function loadPersistedData() {
+        try {
+          const savedPu = JSON.parse(localStorage.getItem(STORAGE_PICKUP_KEY) || '[]');
+          if (Array.isArray(savedPu)) codedPickups = savedPu;
+        } catch (e) {}
+        try {
+          const savedRecv = JSON.parse(localStorage.getItem('pdc_smart_sort_recv_v1') || '[]');
+          if (Array.isArray(savedRecv)) receiveLogs = savedRecv;
+        } catch (e) {}
+
+        try {
+          const idbData = await idbGet(IDB_RECORD_KEY);
+          if (Array.isArray(idbData) && idbData.length > 0) {
+            deliveredDB = idbData.map(hydrateRecord);
+          } else {
+            const savedDb = JSON.parse(localStorage.getItem(STORAGE_DB_KEY) || '[]');
+            if (Array.isArray(savedDb) && savedDb.length > 0) {
+              deliveredDB = savedDb.map(hydrateRecord);
+              saveDB(); // migrate to IndexedDB
+            }
+          }
+        } catch (e) {
+          try {
+            const savedDb = JSON.parse(localStorage.getItem(STORAGE_DB_KEY) || '[]');
+            if (Array.isArray(savedDb)) deliveredDB = savedDb.map(hydrateRecord);
+          } catch (err) {}
+        }
+
+        buildSearchIndex();
+        refreshDbUI();
+        refreshPickupUI();
+        refreshRecvUI();
+        updateAdminUI();
+        // Default to Lookup tab for staff (Admin tabs are locked until password entered)
+        switchTab('tab-lookup');
+      }
+
+      // ============================================================
+      // TAB 4: Warehouse Pickup Receiving & Sort Logic
+      // ============================================================
+      function playRecvTone(type) {
+        try {
+          const Ctx = window.AudioContext || window.webkitAudioContext;
+          if (!Ctx) return;
+          const ctx = new Ctx();
+          const now = ctx.currentTime;
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = type === 'ok' ? 'sine' : type === 'dup' ? 'triangle' : 'sawtooth';
+          osc.frequency.setValueAtTime(type === 'ok' ? 880 : type === 'dup' ? 440 : 210, now);
+          gain.gain.setValueAtTime(0.18, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(now);
+          osc.stop(now + 0.22);
+        } catch (e) {}
+      }
+
+      function saveRecvLogs() {
+        try { localStorage.setItem('pdc_smart_sort_recv_v1', JSON.stringify(receiveLogs)); } catch (e) {}
+        if (typeof window.__saveCloudRecv === 'function') {
+          window.__saveCloudRecv(receiveLogs);
+        }
+      }
+
+      window.__applyCloudRecv = (items) => {
+        if (!Array.isArray(items)) return;
+        receiveLogs = items;
+        try { localStorage.setItem('pdc_smart_sort_recv_v1', JSON.stringify(receiveLogs)); } catch (e) {}
+        refreshRecvUI();
+      };
+
+      function refreshRecvUI() {
+        $('recvKpiTotal').textContent = receiveLogs.length;
+        $('recvKpiOk').textContent = receiveLogs.filter(r => r.status === 'ok').length;
+        $('recvKpiMissing').textContent = receiveLogs.filter(r => r.status === 'missing').length;
+
+        if (!receiveLogs.length) {
+          $('recvTableBody').innerHTML = `<tr><td colspan="6" class="px-4 py-8 text-center text-slate-400 font-bold">لا توجد شحنات ممسوحة بعد.</td></tr>`;
+          return;
+        }
+        $('recvTableBody').innerHTML = receiveLogs.map((r, i) => {
+          const cls = r.status === 'ok' ? 'bg-emerald-100 text-emerald-800' : r.status === 'dup' ? 'bg-amber-100 text-amber-800' : 'bg-red-100 text-red-800';
+          const lbl = r.status === 'ok' ? 'موجودة ✅' : r.status === 'dup' ? 'مكررة ⚠️' : 'مفلّتة بيك أب 🚨';
+          return `
+            <tr class="${r.status === 'missing' ? 'bg-red-50/60' : 'hover:bg-slate-50'}">
+              <td class="px-3 py-2 text-slate-400 tabular-nums">${receiveLogs.length - i}</td>
+              <td class="px-3 py-2 tabular-nums whitespace-nowrap" dir="ltr">${r.time}</td>
+              <td class="px-3 py-2 font-black text-slate-900 tabular-nums" dir="ltr">${r.awb}</td>
+              <td class="px-3 py-2"><span class="px-2 py-0.5 rounded-full text-[11px] font-black ${cls}">${lbl}</span></td>
+              <td class="px-3 py-2 font-extrabold text-pdc-teal-dark">${r.branch}</td>
+              <td class="px-3 py-2">${r.gov || '-'} / ${r.city || '-'}</td>
+            </tr>
+          `;
+        }).join('');
+      }
+
+      function doRecvScan() {
+        const awb = $('recvScanInput').value.trim();
+        if (!awb) return;
+        $('recvScanInput').value = '';
+        $('recvScanInput').focus();
+
+        const now = new Date();
+        const pad = n => String(n).padStart(2, '0');
+        const timeStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+
+        const exists = receiveLogs.find(r => r.awb.toLowerCase() === awb.toLowerCase() && r.status !== 'dup');
+        if (exists) {
+          playRecvTone('dup');
+          $('recvBanner').className = 'mt-4 rounded-2xl border-2 border-amber-500 bg-amber-50 p-4 text-center text-sm font-black text-amber-900 animate-pop-in';
+          $('recvBanner').textContent = `⚠️ تنبيه: الشحنة ${awb} ممسوحة ومكررة بالفعل!`;
+          receiveLogs.unshift({ time: timeStr, awb, status: 'dup', branch: exists.branch, gov: exists.gov, city: exists.city });
+          saveRecvLogs();
+          refreshRecvUI();
+          return;
+        }
+
+        const found = codedPickups.find(r => r.awb.toLowerCase() === awb.toLowerCase());
+        if (found) {
+          playRecvTone('ok');
+          const branchName = found.suggestedBranch || found.branch || 'غير محدد';
+          const conf = typeof found.confidence === 'number' ? found.confidence : 0;
+          const color = conf >= 75
+            ? 'border-emerald-500 bg-emerald-50 text-emerald-900'
+            : conf >= 45
+              ? 'border-amber-500 bg-amber-50 text-amber-900'
+              : 'border-pdc-teal bg-pdc-teal-light text-slate-900';
+          $('recvBanner').className = `mt-4 rounded-2xl border-2 p-5 text-right space-y-2 animate-pop-in ${color}`;
+          $('recvBanner').innerHTML = `
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-black px-2.5 py-0.5 rounded-full bg-white/80 tabular-nums" dir="ltr">${found.awb}</span>
+              <span class="text-xs font-black px-2.5 py-0.5 rounded-full bg-white/80">تطابق ${conf}% • موجودة ✅</span>
+            </div>
+            <div class="text-2xl sm:text-3xl font-black pt-1">📍 ${branchName}</div>
+            <div class="text-xs font-bold opacity-85">${found.gov || '-'} • ${found.city || '-'}</div>
+            <div class="text-xs font-semibold pt-2 border-t border-black/10"><strong>العنوان:</strong> ${found.address || '-'}</div>
+            <div class="text-xs font-semibold opacity-80"><strong>أقرب عنوان مسلّم:</strong> ${found.matchedAddress || '-'}</div>
+          `;
+          receiveLogs.unshift({ time: timeStr, awb: found.awb, status: 'ok', branch: branchName, gov: found.gov, city: found.city });
+        } else {
+          playRecvTone('missing');
+          $('recvBanner').className = 'mt-4 rounded-2xl border-2 border-red-500 bg-red-50 p-5 text-right space-y-2 animate-pop-in text-red-900';
+          $('recvBanner').innerHTML = `
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-black px-2.5 py-0.5 rounded-full bg-white/80 tabular-nums" dir="ltr">${awb}</span>
+              <span class="text-xs font-black px-2.5 py-0.5 rounded-full bg-red-600 text-white">مفلّتة بيك أب 🚨</span>
+            </div>
+            <div class="text-lg font-black pt-1">⚠️ الشحنة غير موجودة في أرقام البيك أب!</div>
+            <div class="text-xs font-bold opacity-85">تم تسجيلها في سجل الاستلام للمراجعة والفرز اليدوي.</div>
+          `;
+          receiveLogs.unshift({ time: timeStr, awb, status: 'missing', branch: 'غير معروف (مفلّتة بيك أب)', gov: '-', city: '-' });
+        }
+
+        saveRecvLogs();
+        refreshRecvUI();
+      }
+
+      $('recvScanBtn').addEventListener('click', doRecvScan);
+      $('recvScanInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') doRecvScan(); });
+
+      $('exportRecvExcelBtn').addEventListener('click', () => {
+        if (!receiveLogs.length) return showToast('لا توجد شحنات ممسوحة للتصدير', '⚠️');
+        const rows = receiveLogs.map(r => ({
+          'وقت السكان': r.time,
+          'AWB': r.awb,
+          'الحالة': r.status === 'ok' ? 'موجودة في البيك أب' : r.status === 'dup' ? 'مكررة' : 'مفلّتة بيك أب (غير موجودة)',
+          'الفرع المقترح للفرز': r.branch,
+          'المحافظة': r.gov,
+          'المدينة': r.city,
+        }));
+        const ws = XLSX.utils.json_to_sheet(rows);
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, 'Warehouse Receiving');
+        XLSX.writeFile(wb, `PDC_Pickup_Receiving_${new Date().toISOString().slice(0, 10)}.xlsx`);
+        showToast('تم تصدير شيت الاستلام للويرهاوس', '✅');
+      });
+
+      $('clearRecvBtn').addEventListener('click', () => {
+        if (!receiveLogs.length) return;
+        receiveLogs = [];
+        saveRecvLogs();
+        refreshRecvUI();
+        showToast('تم تصفير سجل الاستلام', '🗑️');
+      });
+
+      loadPersistedData();
+    })();
+  </script>
+</body>
+</html>
